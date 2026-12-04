@@ -253,3 +253,82 @@ it('captures the full authorized amount when none is given', function () {
         'data' => ['sid' => '000010', 'transaction_id' => 1234567890],
     ]);
 });
+
+it('reads where a gift went and what it cost', function () {
+    [$client] = fakeClient([
+        jsonResponse(['data' => [
+            'transaction_number' => '1078398375',
+            'transaction_info_id' => '912345678',
+            'amount' => '103.3000',
+            'pending' => false,
+            'item' => null,
+            'items' => [
+                ['item' => ['id' => 12, 'name' => 'Building Fund'], 'amount' => '60.00'],
+                ['item' => ['id' => 14, 'name' => 'Missions'], 'amount' => '40.00'],
+            ],
+            'campaign' => ['id' => 3, 'name' => 'Spring Appeal'],
+            'recurring_payment_id' => 881,
+            'parent_transaction_number' => null,
+            'gross_amount' => '103.3000',
+            'discount_fee' => '3.2000',
+            'per_trans_fee' => '0.1000',
+            'net_amount' => '100.0000',
+            'cover_processing_amount' => '3.3000',
+        ]]),
+    ]);
+
+    $transaction = $client->transactions->show('000010', ['transaction_info_id' => 912345678]);
+
+    expect($transaction->item)->toBeNull()
+        ->and($transaction->items)->toHaveCount(2)
+        ->and($transaction->items[0]->item?->name)->toBe('Building Fund')
+        ->and($transaction->items[1]->item?->id)->toBe(14)
+        ->and($transaction->items[1]->amount)->toBe('40.00')
+        ->and($transaction->campaign?->name)->toBe('Spring Appeal')
+        ->and($transaction->recurringPaymentId)->toBe(881)
+        ->and($transaction->grossAmount)->toBe('103.3000')
+        ->and($transaction->discountFee)->toBe('3.2000')
+        ->and($transaction->perTransFee)->toBe('0.1000')
+        ->and($transaction->netAmount)->toBe('100.0000')
+        ->and($transaction->coverProcessingAmount)->toBe('3.3000');
+});
+
+it('reads a refund through the gift it reverses', function () {
+    [$client] = fakeClient([
+        jsonResponse(['data' => [
+            'transaction_number' => '1078399999',
+            'pending' => true,
+            'item' => null,
+            'items' => [],
+            'campaign' => null,
+            'parent_transaction_number' => '1078398375',
+            'gross_amount' => '25.0000',
+            'discount_fee' => null,
+            'per_trans_fee' => null,
+            'net_amount' => null,
+        ]]),
+    ]);
+
+    $refund = $client->transactions->show('000010', ['transaction_info_id' => 1]);
+
+    expect($refund->item)->toBeNull()
+        ->and($refund->items)->toBe([])
+        ->and($refund->campaign)->toBeNull()
+        ->and($refund->parentTransactionNumber)->toBe('1078398375')
+        ->and($refund->discountFee)->toBeNull()
+        ->and($refund->netAmount)->toBeNull();
+});
+
+it('defaults the newer fields when a server does not send them', function () {
+    [$client] = fakeClient([
+        jsonResponse(['data' => ['transaction_number' => '1', 'pending' => true]]),
+    ]);
+
+    $transaction = $client->transactions->show('000010', ['transaction_info_id' => 1]);
+
+    expect($transaction->item)->toBeNull()
+        ->and($transaction->items)->toBe([])
+        ->and($transaction->campaign)->toBeNull()
+        ->and($transaction->recurringPaymentId)->toBeNull()
+        ->and($transaction->grossAmount)->toBeNull();
+});

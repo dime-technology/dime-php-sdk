@@ -12,6 +12,19 @@ use DimePayments\Sdk\Support\Arr;
  *
  * Amounts are returned by the API as decimal strings (e.g. "25.0000") and are
  * preserved as strings here to avoid float rounding.
+ *
+ * Where the gift went: `items` lists one {@see DesignationPart} per fund, `item`
+ * is the fund when there is exactly one, and `campaign` is the campaign it came
+ * through. Refunds, returns, their fees and chargebacks carry none of these: read
+ * them through the gift, named by `parentTransactionNumber`.
+ *
+ * What it cost: `discountFee`, `perTransFee` and `netAmount` are null until the
+ * nightly settlement prices the transaction, so a charge response always has them
+ * null. `grossAmount` repeats `amount`; `coverProcessingAmount` is the part of it
+ * the payer added to cover the fee.
+ *
+ * The fields after `shippingAddress` default to null (or an empty list) so a
+ * server that does not send them, and positional construction, keep working.
  */
 final class Transaction
 {
@@ -36,6 +49,17 @@ final class Transaction
         public readonly ?string $parentTransactionInfoId,
         public readonly TransactionAddress $billingAddress,
         public readonly TransactionAddress $shippingAddress,
+        public readonly ?Designation $item = null,
+        /** @var list<DesignationPart> */
+        public readonly array $items = [],
+        public readonly ?Designation $campaign = null,
+        public readonly ?int $recurringPaymentId = null,
+        public readonly ?string $parentTransactionNumber = null,
+        public readonly ?string $grossAmount = null,
+        public readonly ?string $discountFee = null,
+        public readonly ?string $perTransFee = null,
+        public readonly ?string $netAmount = null,
+        public readonly ?string $coverProcessingAmount = null,
     ) {}
 
     /**
@@ -66,6 +90,19 @@ final class Transaction
             // The API returns shipping under the camelCase key `shippingAddress`;
             // accept the snake_case form too in case that is ever corrected.
             shippingAddress: TransactionAddress::fromArray(Arr::arrayFrom($data, ['shippingAddress', 'shipping_address'])),
+            item: Designation::fromKey($data, 'item'),
+            items: array_map(
+                static fn (array $part): DesignationPart => DesignationPart::fromArray($part),
+                array_values(array_filter(Arr::arrayFrom($data, ['items']), 'is_array')),
+            ),
+            campaign: Designation::fromKey($data, 'campaign'),
+            recurringPaymentId: Arr::int($data, 'recurring_payment_id'),
+            parentTransactionNumber: Arr::string($data, 'parent_transaction_number'),
+            grossAmount: Arr::string($data, 'gross_amount'),
+            discountFee: Arr::string($data, 'discount_fee'),
+            perTransFee: Arr::string($data, 'per_trans_fee'),
+            netAmount: Arr::string($data, 'net_amount'),
+            coverProcessingAmount: Arr::string($data, 'cover_processing_amount'),
         );
     }
 }
