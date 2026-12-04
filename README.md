@@ -136,6 +136,25 @@ $dime->transactions->void('000010', 'CC', $hold->transactionNumber);
 $txn = $dime->transactions->show('000010', ['transaction_info_id' => 123456]);
 ```
 
+#### Where a gift went, and what it cost
+
+```php
+$txn->items;                      // one DesignationPart per fund: ->item (id, name), ->amount
+$txn->item?->name;                // the fund, when the gift went to exactly one
+$txn->campaign?->name;            // the campaign it came through, or null
+$txn->parentTransactionNumber;    // on a refund or return, the gift it reverses
+
+// Null until the nightly settlement prices the transaction:
+$txn->discountFee;
+$txn->perTransFee;
+$txn->netAmount;                  // what reached the merchant
+$txn->grossAmount;                // the same as amount
+$txn->coverProcessingAmount;      // the part of gross the payer added to cover the fee
+```
+
+Refunds, returns, their fees and chargebacks name no fund or campaign: read them through the gift.
+Each part's `amount` leaves out any fee the payer covered, so the parts add up to the gift.
+
 #### Retrying safely: idempotency keys
 
 Charging, authorizing, capturing, refunding and voiding take an optional last argument,
