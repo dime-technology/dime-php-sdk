@@ -171,21 +171,45 @@ describe('processor retries', function () {
             ->and($history)->toHaveCount(3);
     });
 
-    it('never resend a 502 or 504, with or without a code', function (Closure $response) {
+    it('never resend a 502 or 504 processor_no_answer', function (int $status) {
         [$client, $history] = fakeClient(
-            [$response(), chargeResponse()],
+            [processorNoAnswer($status), chargeResponse()],
             ['maxProcessorRetries' => 3, 'maxRetries' => 3],
         );
 
         expect(fn () => $client->transactions->chargeAch('000010', ['amount' => 1]))
-            ->toThrow(ServerException::class)
+            ->toThrow(ProcessorNoAnswerException::class)
             ->and($history)->toHaveCount(1);
-    })->with([
-        '504 processor_no_answer' => [fn () => processorNoAnswer(504)],
-        '502 processor_no_answer' => [fn () => processorNoAnswer(502)],
-        '504 without code' => [fn () => jsonResponse(['message' => 'Gateway Timeout'], 504)],
-        '502 without code' => [fn () => jsonResponse(['message' => 'Bad Gateway'], 502)],
+    })->with([502, 504]);
+
+    it('leave a 502 or 504 without a code to the general retries, on any method', function (int $status, Closure $call) {
+        $slept = new ArrayObject;
+        [$client, $history] = fakeClient(
+            [jsonResponse(['message' => 'Gateway error'], $status), jsonResponse(['message' => 'Gateway error'], $status), chargeResponse()],
+            ['maxRetries' => 2, 'sleeper' => function (float $seconds) use ($slept): void {
+                $slept[] = $seconds;
+            }],
+        );
+
+        $call($client);
+
+        expect($history)->toHaveCount(3)
+            ->and($slept)->toHaveCount(2);
+    })->with([502, 504])->with([
+        'POST' => [fn ($client) => $client->transactions->chargeAch('000010', ['amount' => 1])],
+        'GET' => [fn ($client) => $client->transactions->show('000010', ['transaction_info_id' => 1])],
     ]);
+
+    it('still throw a 502 or 504 without a code once the general retries run out', function (int $status) {
+        [$client, $history] = fakeClient(
+            [jsonResponse(['message' => 'Gateway error'], $status), jsonResponse(['message' => 'Gateway error'], $status)],
+            ['maxRetries' => 1],
+        );
+
+        expect(fn () => $client->transactions->chargeAch('000010', ['amount' => 1]))
+            ->toThrow(fn (ServerException $e) => expect($e)->not->toBeInstanceOf(ProcessorNoAnswerException::class))
+            ->and($history)->toHaveCount(2);
+    })->with([502, 504]);
 
     it('generate one key for a POST that has none, and send it on every attempt', function () {
         [$client, $history] = fakeClient(

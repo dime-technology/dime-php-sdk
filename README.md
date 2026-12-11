@@ -49,15 +49,16 @@ $dime = new Client(new Config(
     token:      'your-api-token',
     baseUrl:    'https://app.dimepayments.com',
     timeout:    30.0,
-    maxRetries: 2,      // retries 429 / 5xx (not 502/504) / connection errors with backoff
+    maxRetries: 2,      // retries 429 / 5xx / connection errors with backoff
     maxProcessorRetries: 0, // off by default; see "Processor outages and retries"
 ));
 ```
 
 The SDK sends `Authorization: Bearer <token>` and JSON headers on every request. Transient
 failures (HTTP 429 and 5xx, connection errors) are retried with exponential backoff, honoring the
-`Retry-After` header when present. A 502 or 504 is never retried: it can come back after the
-request reached the payment processor, so it may have gone through.
+`Retry-After` header when present. The two payment-processor answers below are the exception: a
+`processor_no_answer` 502/504 is never retried, and a `processor_unreachable` 503 is retried only
+when you turn on `maxProcessorRetries`.
 
 ## Processor outages and retries
 
@@ -98,11 +99,12 @@ a while; keep the count low in a web request) and carries the same `Idempotency-
 attempt. A POST or PATCH without a key gets a generated one before its first attempt, so a resend
 can never be processed twice. When the resends run out, the call throws
 `ProcessorUnreachableException`. A `ProcessorNoAnswerException` is never resent, whatever the
-setting.
+setting. A 502 or 504 without the `processor_no_answer` code (from a gateway, or an older server)
+is an ordinary 5xx and is retried under `maxRetries` as before.
 
 Both exceptions extend `ServerException`, so code that already catches `ServerException` keeps
-catching them. An older server answers a processor outage with a plain HTTP 500: that stays a `ServerException`, `getErrorCode()` is null and
-`isRetryable()` is false. Every `DimeException` has `getErrorCode()` and `isRetryable()`.
+catching them. An older server answers a processor outage with a plain HTTP 500: that stays a
+`ServerException`, `getErrorCode()` is null and `isRetryable()` is false. Every `DimeException` has `getErrorCode()` and `isRetryable()`.
 
 ## Resources
 

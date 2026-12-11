@@ -15,7 +15,8 @@ namespace DimePayments\Sdk\Exceptions;
  * never retries this on its own, whatever the configuration.
  *
  * A 502 or 504 without this code (an older server, a gateway in front of the
- * API) is a plain {@see ServerException}, and is not retried either.
+ * API) is a plain {@see ServerException}, retried under `maxRetries` like any
+ * other 5xx.
  */
 class ProcessorNoAnswerException extends ServerException
 {
