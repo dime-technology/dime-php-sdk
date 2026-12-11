@@ -26,8 +26,9 @@ final class Config
      * @param  string  $token  Sanctum personal access token (sent as a Bearer token).
      * @param  string  $baseUrl  The Dime application base URL; "/api" is appended automatically.
      * @param  float  $timeout  Per-request timeout in seconds.
-     * @param  int  $maxRetries  How many times to retry transient failures (429, 500, 503 and other 5xx
-     *                           except 502/504, and connection errors).
+     * @param  int  $maxRetries  How many times to retry transient failures (429/5xx/connection errors).
+     *                           The payment-processor answers are left out: a 503 `processor_unreachable`
+     *                           (see $maxProcessorRetries) and a 502/504 `processor_no_answer` (never retried).
      * @param  float  $retryBaseDelay  Base seconds for exponential backoff between retries.
      * @param  GuzzleClient|null  $httpClient  Optional custom Guzzle client (primarily for testing).
      * @param  (Closure(float): void)|null  $sleeper  Optional sleep override (primarily for testing).
@@ -36,7 +37,8 @@ final class Config
      *                                    was sent). 0, the default, never resends: the call throws
      *                                    ProcessorUnreachableException. Each resend waits for Retry-After
      *                                    (at most MAX_PROCESSOR_RETRY_DELAY seconds) and carries the same
-     *                                    Idempotency-Key. A 502/504 is never resent, whatever this is set to.
+     *                                    Idempotency-Key. A 502/504 `processor_no_answer` is never resent,
+     *                                    whatever this is set to.
      */
     public function __construct(
         public readonly string $token,

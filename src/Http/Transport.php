@@ -6,6 +6,7 @@ namespace DimePayments\Sdk\Http;
 
 use DimePayments\Sdk\Config;
 use DimePayments\Sdk\Exceptions\ConnectionException;
+use DimePayments\Sdk\Exceptions\ProcessorNoAnswerException;
 use DimePayments\Sdk\Exceptions\ProcessorUnreachableException;
 use DimePayments\Sdk\Support\Uuid;
 use GuzzleHttp\Client as GuzzleClient;
@@ -19,9 +20,11 @@ use Psr\Http\Message\ResponseInterface;
  * non-2xx responses to {@see ErrorHandler}.
  *
  * Two retry budgets apply. `maxRetries` covers 429, 5xx and connection errors,
- * except a 502 or 504 (the request may have reached the payment processor, so
- * it is never resent) and a 503 `processor_unreachable`. That one is resent only
- * under `maxProcessorRetries`, which is off by default.
+ * except the two payment-processor answers: a 502/504 `processor_no_answer`
+ * (the request may have gone through, so it is never resent) and a 503
+ * `processor_unreachable`, which is resent only under `maxProcessorRetries`
+ * (off by default). A 502, 503 or 504 without one of those codes is an
+ * ordinary 5xx.
  *
  * Note: the Dime API accepts (and for read endpoints, expects) a JSON body on
  * GET requests, so this transport always sends the payload as a JSON body
@@ -174,8 +177,9 @@ final class Transport
             }
 
             $status = $response->getStatusCode();
+            $code = $this->processorErrorCode($response);
 
-            if ($this->isProcessorUnreachable($response)) {
+            if ($status === 503 && $code === ProcessorUnreachableException::ERROR_CODE) {
                 if ($processorAttempt < $this->config->maxProcessorRetries) {
                     $retryAfter = self::retryAfter($response) ?? $this->backoff($processorAttempt);
                     $this->sleep(min($retryAfter, Config::MAX_PROCESSOR_RETRY_DELAY));
@@ -184,6 +188,11 @@ final class Transport
                     continue;
                 }
 
+                return $response;
+            }
+
+            // It may have gone through: never resend it, whatever the settings.
+            if (in_array($status, [502, 504], true) && $code === ProcessorNoAnswerException::ERROR_CODE) {
                 return $response;
             }
 
@@ -198,22 +207,22 @@ final class Transport
         }
     }
 
-    /**
-     * 429 and 5xx, but never a 502 or 504: those can come back after the request
-     * reached the payment processor, and resending it could do it twice.
-     */
     private static function isRetryable(int $status): bool
     {
-        return $status === 429 || ($status >= 500 && ! in_array($status, [502, 504], true));
+        return $status === 429 || $status >= 500;
     }
 
     /**
-     * A 503 that says the payment processor could not be reached, so nothing was sent.
+     * The `data.code` of a 502, 503 or 504, where the API puts its payment-processor
+     * codes; null for any other status, or when the body carries none.
      */
-    private function isProcessorUnreachable(ResponseInterface $response): bool
+    private function processorErrorCode(ResponseInterface $response): ?string
     {
-        return $response->getStatusCode() === 503
-            && ErrorHandler::errorCode($this->decode($response)) === ProcessorUnreachableException::ERROR_CODE;
+        if (! in_array($response->getStatusCode(), [502, 503, 504], true)) {
+            return null;
+        }
+
+        return ErrorHandler::errorCode($this->decode($response));
     }
 
     private static function retryAfter(ResponseInterface $response): ?int
