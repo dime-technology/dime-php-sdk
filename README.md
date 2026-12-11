@@ -49,13 +49,60 @@ $dime = new Client(new Config(
     token:      'your-api-token',
     baseUrl:    'https://app.dimepayments.com',
     timeout:    30.0,
-    maxRetries: 2,      // retries 429 / 5xx / connection errors with backoff
+    maxRetries: 2,      // retries 429 / 5xx (not 502/504) / connection errors with backoff
+    maxProcessorRetries: 0, // off by default; see "Processor outages and retries"
 ));
 ```
 
 The SDK sends `Authorization: Bearer <token>` and JSON headers on every request. Transient
 failures (HTTP 429 and 5xx, connection errors) are retried with exponential backoff, honoring the
-`Retry-After` header when present.
+`Retry-After` header when present. A 502 or 504 is never retried: it can come back after the
+request reached the payment processor, so it may have gone through.
+
+## Processor outages and retries
+
+When the payment processor is down, a call that needs it (charging, refunding, voiding and the
+like) fails in one of two ways. Branch on the exception type, or on `getErrorCode()`:
+
+| Exception                         | HTTP      | `getErrorCode()`        | What happened                                   |
+| --------------------------------- | --------- | ----------------------- | ----------------------------------------------- |
+| `ProcessorUnreachableException`   | 503       | `processor_unreachable` | Nothing was sent. Safe to retry, with the same `Idempotency-Key`, after `getRetryAfter()` seconds. `isRetryable()` is true. |
+| `ProcessorNoAnswerException`      | 504 / 502 | `processor_no_answer`   | The request was sent and no answer came back. It **may have gone through**. `isRetryable()` is false. |
+
+```php
+use DimePayments\Sdk\Exceptions\ProcessorNoAnswerException;
+use DimePayments\Sdk\Exceptions\ProcessorUnreachableException;
+
+try {
+    $txn = $dime->transactions->chargeCard('000010', $payment, idempotencyKey: 'order-1234');
+} catch (ProcessorUnreachableException $e) {
+    // Nothing was charged. Try again later with the same key.
+    $retryIn = $e->getRetryAfter(); // seconds
+} catch (ProcessorNoAnswerException $e) {
+    // The charge may have gone through. Look it up before charging again:
+    // a retry with the same key only replays this answer, and a new key could charge twice.
+}
+```
+
+To have the SDK resend a `processor_unreachable` request for you, turn on processor retries:
+
+```php
+$dime = new Client(new Config(
+    token: 'your-api-token',
+    maxProcessorRetries: 2, // resend up to twice; 0 (the default) never resends
+));
+```
+
+Each resend waits for the `Retry-After` the API sent (at most 60 seconds, so one call can block for
+a while; keep the count low in a web request) and carries the same `Idempotency-Key` as the first
+attempt. A POST or PATCH without a key gets a generated one before its first attempt, so a resend
+can never be processed twice. When the resends run out, the call throws
+`ProcessorUnreachableException`. A `ProcessorNoAnswerException` is never resent, whatever the
+setting.
+
+Both exceptions extend `ServerException`, so code that already catches `ServerException` keeps
+catching them. An older server answers a processor outage with a plain HTTP 500: that stays a `ServerException`, `getErrorCode()` is null and
+`isRetryable()` is false. Every `DimeException` has `getErrorCode()` and `isRetryable()`.
 
 ## Resources
 
@@ -617,6 +664,8 @@ try {
 | `RateLimitException`         | HTTP 429 (carries `Retry-After`)                           |
 | `IdempotencyException`       | HTTP 409/422 about an `Idempotency-Key` (still running, or reused for a different request) |
 | `CaptureException`           | A refused capture; `errorCode` says why (an `ApiException`) |
+| `ProcessorUnreachableException` | HTTP 503 `processor_unreachable`: nothing was sent, safe to retry (a `ServerException`) |
+| `ProcessorNoAnswerException` | HTTP 502/504 `processor_no_answer`: may have gone through, check before retrying (a `ServerException`) |
 | `ServerException`            | HTTP 5xx                                                    |
 | `ConnectionException`        | No HTTP response (DNS, timeout, TLS)                        |
 | `ApiException`               | Any other non-2xx                                          |

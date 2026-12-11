@@ -15,11 +15,12 @@ use Psr\Http\Message\RequestInterface;
  * Build a Client backed by a mocked HTTP handler.
  *
  * @param  array<int, Response>  $responses  Responses to return, in order.
+ * @param  array<string, mixed>  $config  Config arguments to override, by name (retries are off unless given).
  * @return array{0: Client, 1: ArrayObject<int, array<string, mixed>>} The client and the
  *                                                                     recorded request history (each entry has a 'request' key). The history is an
  *                                                                     ArrayObject so the middleware's appends remain visible to the caller after requests run.
  */
-function fakeClient(array $responses): array
+function fakeClient(array $responses, array $config = []): array
 {
     $mock = new MockHandler($responses);
     /** @var ArrayObject<int, array<string, mixed>> $history */
@@ -33,12 +34,12 @@ function fakeClient(array $responses): array
         'base_uri' => 'https://app.dimepayments.com/api/',
     ]);
 
-    $config = new Config(
-        token: 'test-token',
-        httpClient: $guzzle,
-        maxRetries: 0,
-        sleeper: function (float $seconds): void {},
-    );
+    $config = new Config(...$config + [
+        'token' => 'test-token',
+        'httpClient' => $guzzle,
+        'maxRetries' => 0,
+        'sleeper' => function (float $seconds): void {},
+    ]);
 
     return [new Client($config), $history];
 }

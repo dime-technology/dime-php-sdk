@@ -36,4 +36,28 @@ class DimeException extends RuntimeException
     {
         return $this->responseBody;
     }
+
+    /**
+     * The machine-readable error code the API sent as `data.code` (for example
+     * `processor_unreachable`), or null when the response carried none. Older
+     * servers send no code, so treat null as "unknown", never as "safe".
+     */
+    public function getErrorCode(): ?string
+    {
+        $data = $this->responseBody['data'] ?? null;
+
+        return is_array($data) && isset($data['code']) && is_string($data['code']) ? $data['code'] : null;
+    }
+
+    /**
+     * Whether the API said this request is safe to send again (`data.retryable`).
+     * False when the response did not say so, which includes every response from
+     * an older server.
+     */
+    public function isRetryable(): bool
+    {
+        $data = $this->responseBody['data'] ?? null;
+
+        return is_array($data) && ($data['retryable'] ?? null) === true;
+    }
 }

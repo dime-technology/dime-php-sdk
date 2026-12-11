@@ -9,6 +9,8 @@ use DimePayments\Sdk\Exceptions\AuthenticationException;
 use DimePayments\Sdk\Exceptions\IdempotencyException;
 use DimePayments\Sdk\Exceptions\NotFoundException;
 use DimePayments\Sdk\Exceptions\PermissionDeniedException;
+use DimePayments\Sdk\Exceptions\ProcessorNoAnswerException;
+use DimePayments\Sdk\Exceptions\ProcessorUnreachableException;
 use DimePayments\Sdk\Exceptions\RateLimitException;
 use DimePayments\Sdk\Exceptions\ServerException;
 use DimePayments\Sdk\Exceptions\ValidationException;
@@ -45,6 +47,18 @@ final class ErrorHandler
         // create also answers 409, for a likely duplicate, and that stays an ApiException.
         if (in_array($status, [409, 422], true) && str_contains($message, 'Idempotency-Key')) {
             throw new IdempotencyException($message, $status, $body);
+        }
+
+        $code = self::errorCode($body);
+
+        // A payment-processor outage, told apart from any other 5xx by its code.
+        // Older servers send a bare 5xx with no code, which stays a ServerException.
+        if ($status === 503 && $code === ProcessorUnreachableException::ERROR_CODE) {
+            throw new ProcessorUnreachableException($message, $retryAfter, $status, $body);
+        }
+
+        if (in_array($status, [502, 504], true) && $code === ProcessorNoAnswerException::ERROR_CODE) {
+            throw new ProcessorNoAnswerException($message, $status, $body);
         }
 
         throw match (true) {
@@ -111,6 +125,18 @@ final class ErrorHandler
         }
 
         return null;
+    }
+
+    /**
+     * The machine-readable `data.code`, when the response carries one.
+     *
+     * @param  array<string, mixed>  $body
+     */
+    public static function errorCode(array $body): ?string
+    {
+        $data = $body['data'] ?? null;
+
+        return is_array($data) && isset($data['code']) && is_string($data['code']) ? $data['code'] : null;
     }
 
     /**
