@@ -6,6 +6,8 @@ namespace DimePayments\Sdk\Http;
 
 use DimePayments\Sdk\Config;
 use DimePayments\Sdk\Exceptions\ConnectionException;
+use DimePayments\Sdk\Exceptions\ProcessorUnreachableException;
+use DimePayments\Sdk\Support\Uuid;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\GuzzleException;
@@ -15,6 +17,11 @@ use Psr\Http\Message\ResponseInterface;
  * Thin wrapper over the underlying HTTP client: builds authenticated requests,
  * applies retry/backoff for transient failures, decodes JSON, and delegates
  * non-2xx responses to {@see ErrorHandler}.
+ *
+ * Two retry budgets apply. `maxRetries` covers 429, 5xx and connection errors,
+ * except a 502 or 504 (the request may have reached the payment processor, so
+ * it is never resent) and a 503 `processor_unreachable`. That one is resent only
+ * under `maxProcessorRetries`, which is off by default.
  *
  * Note: the Dime API accepts (and for read endpoints, expects) a JSON body on
  * GET requests, so this transport always sends the payload as a JSON body
@@ -97,6 +104,7 @@ final class Transport
      */
     private function execute(string $method, string $path, array $options): array
     {
+        $options = $this->withIdempotencyKeyForProcessorRetries($method, $options);
         $response = $this->send($method, ltrim($path, '/'), $options);
         $status = $response->getStatusCode();
         $decoded = $this->decode($response);
@@ -109,18 +117,46 @@ final class Transport
     }
 
     /**
+     * With processor retries on, a POST or PATCH that has no `Idempotency-Key` gets
+     * one before its first attempt, so a resend can never be processed twice.
+     *
+     * @param  array<string, mixed>  $options
+     * @return array<string, mixed>
+     */
+    private function withIdempotencyKeyForProcessorRetries(string $method, array $options): array
+    {
+        if ($this->config->maxProcessorRetries < 1 || ! in_array(strtoupper($method), ['POST', 'PATCH'], true)) {
+            return $options;
+        }
+
+        /** @var array<string, string> $headers */
+        $headers = $options['headers'] ?? [];
+
+        foreach (array_keys($headers) as $name) {
+            if (strcasecmp($name, 'Idempotency-Key') === 0) {
+                return $options;
+            }
+        }
+
+        $options['headers'] = ['Idempotency-Key' => Uuid::v4()] + $headers;
+
+        return $options;
+    }
+
+    /**
      * @param  array<string, mixed>  $options
      */
     private function send(string $method, string $path, array $options): ResponseInterface
     {
         $attempt = 0;
+        $processorAttempt = 0;
 
         while (true) {
             try {
                 $response = $this->client->request($method, $path, $options);
             } catch (ConnectException $e) {
                 if ($attempt < $this->config->maxRetries) {
-                    $this->sleep($attempt, null);
+                    $this->sleep($this->backoff($attempt));
                     $attempt++;
 
                     continue;
@@ -139,8 +175,20 @@ final class Transport
 
             $status = $response->getStatusCode();
 
+            if ($this->isProcessorUnreachable($response)) {
+                if ($processorAttempt < $this->config->maxProcessorRetries) {
+                    $retryAfter = self::retryAfter($response) ?? $this->backoff($processorAttempt);
+                    $this->sleep(min($retryAfter, Config::MAX_PROCESSOR_RETRY_DELAY));
+                    $processorAttempt++;
+
+                    continue;
+                }
+
+                return $response;
+            }
+
             if (self::isRetryable($status) && $attempt < $this->config->maxRetries) {
-                $this->sleep($attempt, self::retryAfter($response));
+                $this->sleep(self::retryAfter($response) ?? $this->backoff($attempt));
                 $attempt++;
 
                 continue;
@@ -150,9 +198,22 @@ final class Transport
         }
     }
 
+    /**
+     * 429 and 5xx, but never a 502 or 504: those can come back after the request
+     * reached the payment processor, and resending it could do it twice.
+     */
     private static function isRetryable(int $status): bool
     {
-        return $status === 429 || $status >= 500;
+        return $status === 429 || ($status >= 500 && ! in_array($status, [502, 504], true));
+    }
+
+    /**
+     * A 503 that says the payment processor could not be reached, so nothing was sent.
+     */
+    private function isProcessorUnreachable(ResponseInterface $response): bool
+    {
+        return $response->getStatusCode() === 503
+            && ErrorHandler::errorCode($this->decode($response)) === ProcessorUnreachableException::ERROR_CODE;
     }
 
     private static function retryAfter(ResponseInterface $response): ?int
@@ -162,10 +223,16 @@ final class Transport
         return is_numeric($header) ? (int) $header : null;
     }
 
-    private function sleep(int $attempt, ?int $retryAfter): void
+    /**
+     * Exponential backoff for the given zero-based attempt, capped at 30 seconds.
+     */
+    private function backoff(int $attempt): float
     {
-        $seconds = $retryAfter ?? min(2 ** $attempt * $this->config->retryBaseDelay, 30);
+        return min(2 ** $attempt * $this->config->retryBaseDelay, 30);
+    }
 
+    private function sleep(float $seconds): void
+    {
         if ($this->config->sleeper !== null) {
             ($this->config->sleeper)($seconds);
 

@@ -6,6 +6,7 @@ namespace DimePayments\Sdk\Resources;
 
 use DimePayments\Sdk\Http\Transport;
 use DimePayments\Sdk\Pagination\CursorPage;
+use DimePayments\Sdk\Support\Uuid;
 
 /**
  * Shared behaviour for every API resource: request envelope construction and
@@ -25,19 +26,7 @@ abstract class AbstractResource
      */
     protected static function idempotencyHeaders(?string $idempotencyKey): array
     {
-        return ['Idempotency-Key' => $idempotencyKey ?? self::newIdempotencyKey()];
-    }
-
-    /**
-     * A random (version 4) UUID.
-     */
-    private static function newIdempotencyKey(): string
-    {
-        $bytes = random_bytes(16);
-        $bytes[6] = chr((ord($bytes[6]) & 0x0F) | 0x40);
-        $bytes[8] = chr((ord($bytes[8]) & 0x3F) | 0x80);
-
-        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
+        return ['Idempotency-Key' => $idempotencyKey ?? Uuid::v4()];
     }
 
     /**
