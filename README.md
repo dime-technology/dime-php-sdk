@@ -115,7 +115,7 @@ in a `$filters` array). All amounts are returned as strings to avoid float round
 | Property                  | Endpoints                                                        |
 | ------------------------- | ---------------------------------------------------------------- |
 | `$dime->transactions`     | charge card/ACH, authorize, capture, tokenize, refund, void, show, list |
-| `$dime->customers`        | list, show, create, update, delete                               |
+| `$dime->customers`        | list, show, create, update, delete (remove from list), restore   |
 | `$dime->paymentMethods`   | list, show, create, update, delete                               |
 | `$dime->merchants`        | list, show, create, update, get onboarding form link, application status |
 | `$dime->addresses`        | list, show, create, update, delete                               |
@@ -321,6 +321,29 @@ $address = $dime->addresses->create('000010', $customer->uuid, [
     'zip'       => '30301',
 ]);
 ```
+
+#### Removing and restoring a customer
+
+`delete` takes a customer off the merchant's list. The record stays, along with the merchant's
+addresses for them, so `restore` can put them back. Removing a customer cancels their recurring
+payments, subscriptions and recurring invoice schedules with the merchant, and a restore does not
+restart them.
+
+```php
+$result = $dime->customers->delete('000010', ['uuid' => $customer->uuid]);
+$result->wasOnYourList;                  // false if they had already been removed
+$result->cancelled?->recurringPayments;  // how many the removal cancelled
+
+$dime->customers->restore('000010', ['uuid' => $customer->uuid]);  // needs customer:create
+
+$customer->removed;   // true while they are off the list; null against an older API
+
+// Only removed customers, or only the ones still on the list. Leave it out for both.
+$page = $dime->customers->list('000010', ['removed' => true]);
+```
+
+Creating a customer the merchant removed saves their details but does not put them back. The
+returned customer says so in `$customer->warnings['removed']`; call `restore` to add them back.
 
 ### Recurring payments
 

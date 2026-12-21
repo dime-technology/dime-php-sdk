@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace DimePayments\Sdk\Resources;
 
 use DimePayments\Sdk\DataObjects\Customer;
+use DimePayments\Sdk\DataObjects\CustomerRemovalResult;
 use DimePayments\Sdk\DataObjects\MessageResult;
 use DimePayments\Sdk\Pagination\CursorPage;
 
 /**
- * Customer endpoints: listing, reading, creating, updating, and deleting the
- * customers belonging to a merchant.
+ * Customer endpoints: listing, reading, creating, updating, removing and
+ * restoring the customers belonging to a merchant.
  *
  * Every method takes the merchant `$sid` explicitly; remaining fields are
  * passed in `$attributes` (merged into the request's `data` envelope) or in
@@ -22,7 +23,11 @@ final class Customers extends AbstractResource
     /**
      * List customers for a merchant.
      *
-     * @param  array{start_date?: string, end_date?: string, phone?: string, email?: string}  $filters
+     * Customers the merchant has removed are included, marked `removed`. Pass
+     * `removed: true` for only those, or `removed: false` for only the ones
+     * still on the list.
+     *
+     * @param  array{start_date?: string, end_date?: string, phone?: string, email?: string, removed?: bool}  $filters
      * @return CursorPage<Customer>
      */
     public function list(string $sid, array $filters = []): CursorPage
@@ -51,6 +56,10 @@ final class Customers extends AbstractResource
     /**
      * Create a customer. One of `phone` or `email` is required.
      *
+     * Anything not saved comes back in the customer's `warnings`. That includes
+     * `removed` when the customer is one the merchant took off their list:
+     * their details are saved, but they stay removed until {@see restore()}.
+     *
      * @param  array{
      *     first_name: string,
      *     last_name: string,
@@ -70,7 +79,7 @@ final class Customers extends AbstractResource
     {
         $raw = $this->transport->request('POST', 'customer/create', $this->envelope(['sid' => $sid] + $attributes));
 
-        return Customer::fromArray($raw['data'] ?? []);
+        return Customer::fromArray($raw['data'] ?? [], is_array($raw['warnings'] ?? null) ? $raw['warnings'] : []);
     }
 
     /**
@@ -100,13 +109,36 @@ final class Customers extends AbstractResource
     }
 
     /**
-     * Delete a customer located by exactly one of `phone`, `email`, or `uuid`.
+     * Remove a customer, located by exactly one of `phone`, `email`, or `uuid`,
+     * from the merchant's list.
+     *
+     * The customer record is kept, along with the merchant's addresses for
+     * them, so {@see restore()} can put them back. Their recurring payments,
+     * subscriptions and recurring invoice schedules with the merchant are
+     * cancelled, and the result counts them.
      *
      * @param  array{phone?: string, email?: string, uuid?: string}  $filters
      */
-    public function delete(string $sid, array $filters): MessageResult
+    public function delete(string $sid, array $filters): CustomerRemovalResult
     {
         $raw = $this->transport->request('POST', 'customer/delete', $this->envelope(['sid' => $sid], $filters));
+
+        return CustomerRemovalResult::fromArray($raw['data'] ?? $raw);
+    }
+
+    /**
+     * Put a removed customer, located by exactly one of `phone`, `email`, or
+     * `uuid`, back on the merchant's list.
+     *
+     * Nothing cancelled when they were removed is restarted. Calling it for a
+     * customer who is already on the list succeeds and changes nothing; the
+     * message says which happened. Needs the `customer:create` ability.
+     *
+     * @param  array{phone?: string, email?: string, uuid?: string}  $filters
+     */
+    public function restore(string $sid, array $filters): MessageResult
+    {
+        $raw = $this->transport->request('POST', 'customer/restore', $this->envelope(['sid' => $sid], $filters));
 
         return MessageResult::fromArray($raw['data'] ?? $raw);
     }

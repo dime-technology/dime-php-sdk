@@ -14,7 +14,7 @@ final class Config
 {
     public const DEFAULT_BASE_URL = 'https://app.dimepayments.com';
 
-    public const VERSION = '1.9.0';
+    public const VERSION = '1.10.0';
 
     /**
      * The longest the SDK waits between two attempts at a request the payment
