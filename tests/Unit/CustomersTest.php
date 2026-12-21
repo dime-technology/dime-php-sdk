@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use DimePayments\Sdk\DataObjects\CancelledSchedules;
 use DimePayments\Sdk\DataObjects\Customer;
+use DimePayments\Sdk\DataObjects\CustomerRemovalResult;
+use DimePayments\Sdk\DataObjects\MessageResult;
 
 it('creates a customer and returns a typed customer', function () {
     [$client, $history] = fakeClient([
@@ -85,4 +88,100 @@ it('shows a customer sending filters under the filters envelope key', function (
         'data' => ['sid' => '000010'],
         'filters' => ['uuid' => 'cus-abc-123'],
     ]);
+});
+
+it('reads whether a customer is off the merchant list, and null when the API does not say', function () {
+    [$client] = fakeClient([
+        jsonResponse(['data' => ['uuid' => 'cus-1', 'removed' => true]]),
+        jsonResponse(['data' => ['uuid' => 'cus-2', 'removed' => false]]),
+        jsonResponse(['data' => ['uuid' => 'cus-3']]),
+    ]);
+
+    expect($client->customers->show('000010', ['uuid' => 'cus-1'])->removed)->toBeTrue()
+        ->and($client->customers->show('000010', ['uuid' => 'cus-2'])->removed)->toBeFalse()
+        ->and($client->customers->show('000010', ['uuid' => 'cus-3'])->removed)->toBeNull();
+});
+
+it('filters the list by removed, sending false rather than dropping it', function () {
+    [$client, $history] = fakeClient([
+        jsonResponse(['data' => [['uuid' => 'cus-1', 'removed' => true]], 'meta' => ['next_cursor' => null]]),
+        jsonResponse(['data' => [['uuid' => 'cus-2', 'removed' => false]], 'meta' => ['next_cursor' => null]]),
+    ]);
+
+    $removed = $client->customers->list('000010', ['removed' => true]);
+    $listed = $client->customers->list('000010', ['removed' => false]);
+
+    expect($removed->data[0]->removed)->toBeTrue()
+        ->and($listed->data[0]->removed)->toBeFalse()
+        ->and(sentJson($history, 0))
+        ->toBe(['data' => ['sid' => '000010'], 'filters' => ['removed' => true]])
+        ->and(sentJson($history, 1))
+        ->toBe(['data' => ['sid' => '000010'], 'filters' => ['removed' => false]]);
+});
+
+it('returns what a removal changed, and still reads as a message result', function () {
+    [$client, $history] = fakeClient([
+        jsonResponse(['data' => [
+            'message' => 'Customer removed successfully',
+            'was_on_your_list' => true,
+            'cancelled' => ['recurring_payments' => 1, 'subscriptions' => 0, 'recurring_invoices' => 2],
+        ]]),
+    ]);
+
+    $result = $client->customers->delete('000010', ['uuid' => 'cus-1']);
+
+    expect($result)->toBeInstanceOf(CustomerRemovalResult::class)
+        ->toBeInstanceOf(MessageResult::class)
+        ->and($result->message)->toBe('Customer removed successfully')
+        ->and($result->wasOnYourList)->toBeTrue()
+        ->and($result->cancelled)->toBeInstanceOf(CancelledSchedules::class)
+        ->and($result->cancelled->recurringPayments)->toBe(1)
+        ->and($result->cancelled->subscriptions)->toBe(0)
+        ->and($result->cancelled->recurringInvoices)->toBe(2)
+        ->and(sentJson($history))->toBe(['data' => ['sid' => '000010'], 'filters' => ['uuid' => 'cus-1']])
+        ->and($history[0]['request']->getUri()->getPath())->toEndWith('customer/delete');
+});
+
+it('reads a removal from an API that predates the new fields', function () {
+    [$client] = fakeClient([
+        jsonResponse(['data' => ['message' => 'Customer removed successfully']]),
+    ]);
+
+    $result = $client->customers->delete('000010', ['uuid' => 'cus-1']);
+
+    expect($result->message)->toBe('Customer removed successfully')
+        ->and($result->wasOnYourList)->toBeNull()
+        ->and($result->cancelled)->toBeNull();
+});
+
+it('restores a customer with a POST to customer/restore', function () {
+    [$client, $history] = fakeClient([
+        jsonResponse(['data' => ['message' => 'Customer added back to your list. Anything cancelled when they were removed stays cancelled.']]),
+    ]);
+
+    $result = $client->customers->restore('000010', ['email' => 'jane@example.com']);
+
+    expect($result)->toBeInstanceOf(MessageResult::class)
+        ->and($result->message)->toStartWith('Customer added back to your list.')
+        ->and($history[0]['request']->getMethod())->toBe('POST')
+        ->and($history[0]['request']->getUri()->getPath())->toEndWith('customer/restore')
+        ->and(sentJson($history))->toBe(['data' => ['sid' => '000010'], 'filters' => ['email' => 'jane@example.com']]);
+});
+
+it('carries the warnings a create returns, including a removed customer not put back', function () {
+    [$client] = fakeClient([
+        jsonResponse([
+            'data' => ['uuid' => 'cus-1', 'first_name' => 'Jane', 'removed' => true],
+            'warnings' => ['removed' => 'This customer is on your list as removed, so their details were saved but they were not put back on it.'],
+        ]),
+        jsonResponse(['data' => ['uuid' => 'cus-2', 'first_name' => 'John']]),
+    ]);
+
+    $removed = $client->customers->create('000010', ['first_name' => 'Jane', 'last_name' => 'Doe', 'email' => 'jane@example.com']);
+    $fresh = $client->customers->create('000010', ['first_name' => 'John', 'last_name' => 'Smith', 'email' => 'john@example.com']);
+
+    expect($removed->removed)->toBeTrue()
+        ->and($removed->warnings)->toHaveKey('removed')
+        ->and($removed->warnings['removed'])->toStartWith('This customer is on your list as removed')
+        ->and($fresh->warnings)->toBe([]);
 });
