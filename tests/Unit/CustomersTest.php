@@ -185,3 +185,60 @@ it('carries the warnings a create returns, including a removed customer not put 
         ->and($removed->warnings['removed'])->toStartWith('This customer is on your list as removed')
         ->and($fresh->warnings)->toBe([]);
 });
+
+it('sends your own customer id on create and reads it back', function () {
+    [$client, $history] = fakeClient([
+        jsonResponse(['data' => ['uuid' => 'cus-1', 'first_name' => 'Jane', 'last_name' => 'Doe', 'external_id_one' => 'CRM-4417']]),
+    ]);
+
+    $customer = $client->customers->create('000010', [
+        'first_name' => 'Jane',
+        'last_name' => 'Doe',
+        'email' => 'jane@example.com',
+        'external_id_one' => 'CRM-4417',
+    ]);
+
+    expect(sentJson($history)['data']['external_id_one'])->toBe('CRM-4417')
+        ->and($customer->externalIdOne)->toBe('CRM-4417');
+});
+
+it('reads a missing or null customer id as null', function () {
+    expect(Customer::fromArray(['uuid' => 'cus-1'])->externalIdOne)->toBeNull()
+        ->and(Customer::fromArray(['uuid' => 'cus-1', 'external_id_one' => null])->externalIdOne)->toBeNull();
+});
+
+it('changes your customer id on update', function () {
+    [$client, $history] = fakeClient([
+        jsonResponse(['data' => ['uuid' => 'cus-1', 'external_id_one' => 'CRM-5001']]),
+    ]);
+
+    $customer = $client->customers->update('000010', ['uuid' => 'cus-1'], ['external_id_one' => 'CRM-5001']);
+
+    expect(sentJson($history)['data']['external_id_one'])->toBe('CRM-5001')
+        ->and($customer->externalIdOne)->toBe('CRM-5001');
+});
+
+it('sends an explicit null to clear your customer id, rather than dropping it', function () {
+    [$client, $history] = fakeClient([
+        jsonResponse(['data' => ['uuid' => 'cus-1', 'external_id_one' => null]]),
+    ]);
+
+    $client->customers->update('000010', ['uuid' => 'cus-1'], ['first_name' => 'Jane', 'city' => null, 'external_id_one' => null]);
+
+    $data = sentJson($history)['data'];
+
+    expect($data)->toHaveKey('external_id_one')
+        ->and($data['external_id_one'])->toBeNull()
+        // Every other null is still dropped.
+        ->and($data)->not->toHaveKey('city');
+});
+
+it('leaves your customer id alone when an update does not mention it', function () {
+    [$client, $history] = fakeClient([
+        jsonResponse(['data' => ['uuid' => 'cus-1']]),
+    ]);
+
+    $client->customers->update('000010', ['uuid' => 'cus-1'], ['first_name' => 'Jane']);
+
+    expect(sentJson($history)['data'])->not->toHaveKey('external_id_one');
+});
