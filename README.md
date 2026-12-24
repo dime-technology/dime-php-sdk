@@ -291,12 +291,17 @@ only.
 
 ```php
 $customer = $dime->customers->create('000010', [
-    'first_name' => 'Jane',
-    'last_name'  => 'Doe',
-    'email'      => 'jane@example.com',
+    'first_name'      => 'Jane',
+    'last_name'       => 'Doe',
+    'email'           => 'jane@example.com',
+    'external_id_one' => 'CRM-4417', // your own ID for her, optional
 ]);
 
 $customer = $dime->customers->show('000010', ['uuid' => $customer->uuid]);
+$customer->externalIdOne; // 'CRM-4417'
+
+// Change your ID for a customer, or pass null to clear it.
+$dime->customers->update('000010', ['uuid' => $customer->uuid], ['external_id_one' => 'CRM-5001']);
 
 $pm = $dime->paymentMethods->create('000010', [
     'uuid'               => $customer->uuid,

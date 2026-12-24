@@ -23,6 +23,10 @@ use DimePayments\Sdk\Support\Arr;
  * saved (`phone`, `address`) or an action that was not taken (`removed`: the
  * customer is one the merchant removed, and creating them again did not put
  * them back), and its value says why. Empty when everything was saved.
+ *
+ * `externalIdOne` is the calling merchant's own ID for the customer, or null
+ * when they have not given one. Another merchant's ID for the same person is
+ * never returned.
  */
 final class Customer
 {
@@ -42,6 +46,7 @@ final class Customer
         public readonly ?bool $removed = null,
         /** @var array<string, string> */
         public readonly array $warnings = [],
+        public readonly ?string $externalIdOne = null,
     ) {}
 
     /**
@@ -65,6 +70,7 @@ final class Customer
             country: Arr::string($data, 'country'),
             removed: isset($data['removed']) ? (bool) $data['removed'] : null,
             warnings: array_map(strval(...), array_filter($warnings, is_scalar(...))),
+            externalIdOne: Arr::string($data, 'external_id_one'),
         );
     }
 }
